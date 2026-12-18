@@ -69,18 +69,49 @@ The minimum value this field can be set to it 1000.
 
 > **NOTE**: 200 -> 600 pop servers have been tested without issue with this set to 1000
 
+# Metrics added in this fork
+### frametime
+`instant` is the mean frame time over Rust's one-second performance sample, so a single long freeze is averaged away. The same `frametime` point now also carries these fields, measured over exactly the same sample window:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `max` | float (ms) | Longest single frame in the sample |
+| `over_100ms` | integer | Number of frames in the sample longer than 100 ms |
+| `over_250ms` | integer | Number of frames in the sample longer than 250 ms |
+
+These fields are left out of a point when its sample window was not fully observed, such as the first sample after the Mod becomes ready.
+
+### Timings
+Every timing measurement (`invoke_execution`, `rpc_calls`, `work_queue`, `server_update`, `timewarnings` and `console_commands`) now has `count` (number of calls in the one-second window, integer) and `max` (longest single call in milliseconds, float) fields next to `duration` (the sum of all calls, unchanged). A key with no calls in a window writes no point. Their decimal numbers are always written with a `.`, whatever the server's locale.
+
+### rsm_uploader
+The uploader's own counters, every 10 seconds; see `servermetrics.status` below.
+
 # Commands
 ### servermetrics.reloadcfg
 If you have made changes to the config file directly, you can run this console command and it will load the changes.
 
 ### servermetrics.status
-This command will output whether the Mod is ready to collect metrics, whether the report uploader is sending a http request and how many records are in the send buffer.
+This command will output whether the Mod is ready to collect metrics, whether the report uploader is running, how many records are in the send buffer and how many are held in a batch awaiting retry. It also shows whether uploads are paused because InfluxDB is unreachable, the number of consecutive failures, the current retry backoff and the time until the next attempt.
+
+It also prints cumulative counters (since the Mod was loaded):
+- **Sent Batches**: batches accepted by InfluxDB.
+- **Failed Attempts**: send attempts that failed with a retryable error (network error, HTTP 5xx, 408 or 429).
+- **Records Dropped (buffer full)**: records discarded because the send buffer was full.
+- **Records Dropped (rejected by InfluxDB)**: records in batches InfluxDB refused with a non-retryable error (for example 400, or 401/403 for bad credentials).
+
+The same counters are written to InfluxDB every 10 seconds as the `rsm_uploader` measurement (fields `buffer`, `dropped_buffer_full`, `dropped_rejected`, `failed_attempts`, `sent_batches` and `paused`). The counters are cumulative since load, so use `difference()` or `non_negative_difference()` in Grafana to graph them per interval.
 
 # Remarks
 ### Report Buffer Size
-The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard reports, of which will cause data to be missing from your Grafana dashboard.
+The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard the oldest reports, of which will cause data to be missing from your Grafana dashboard. Every discarded report is counted in `Records Dropped (buffer full)`.
 
 If you plan to play around with the `Amount of metrics to submit in each request` configuration variable, ensure you watch the size of the report buffer.
+
+### Retries and outages
+A batch that fails with a retryable error (network error, HTTP 5xx, 408 or 429) is not lost: it is held and retried with exponential backoff (1s, 2s, 4s, ... capped at 60s, with a little jitter). A batch rejected with any other HTTP error (such as 400, or 401/403 for bad credentials) is dropped, counted, and logged with its status code (plus the response body when `Debug Logging` is enabled); repeat rejections are summarised every 5 seconds.
+
+After 3 consecutive failed attempts the uploader pauses and logs a single warning (`InfluxDB unreachable (...), pausing uploads`). While paused it only retries the held batch, once per backoff interval, and keeps buffering new reports up to the buffer limit. When InfluxDB answers again it logs one line saying how long it was unreachable and how many reports were dropped while paused, then resumes sending the backlog. Running `servermetrics.reloadcfg` skips the remaining backoff wait, so a corrected URL or password is tried straight away.
 
 # Securing InfluxDB 1.8
 **IMPORTANT - Failure to secure your InfluxDB can result in your data being accessible to the general public! Please follow all steps below**
@@ -112,6 +143,8 @@ If you plan to play around with the `Amount of metrics to submit in each request
     CREATE USER <username> WITH PASSWORD '<password>' WITH ALL PRIVILEGES
     ```
     - Optionally, create additional users with fewer privileges as needed.
+
+> **NOTE**: The Mod sends the configured `Influx Database User` and `Influx Database Password` as an HTTP Basic `Authorization` header, not in the URL, so they do not appear in proxy or web server access logs. InfluxDB 1.8 accepts Basic auth when `auth-enabled = true`. Use HTTPS (below) so the header is encrypted in transit. If `Influx Database User` is empty, no credentials are sent.
 
 ## Secure the InfluxDB with HTTPS
 
