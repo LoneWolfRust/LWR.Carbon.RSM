@@ -69,6 +69,18 @@ The minimum value this field can be set to it 1000.
 
 > **NOTE**: 200 -> 600 pop servers have been tested without issue with this set to 1000
 
+## Metrics added in this fork
+### frametime
+`instant` is the mean frame time over Rust's one-second performance sample, so a single long freeze is averaged away. The same `frametime` point now also carries these fields, measured over exactly the same sample window:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `max` | float (ms) | Longest single frame in the sample |
+| `over_100ms` | integer | Number of frames in the sample longer than 100 ms |
+| `over_250ms` | integer | Number of frames in the sample longer than 250 ms |
+
+These fields are left out of a point when its sample window was not fully observed, such as the first sample after the Mod becomes ready.
+
 # Commands
 ### servermetrics.reloadcfg
 If you have made changes to the config file directly, you can run this console command and it will load the changes.

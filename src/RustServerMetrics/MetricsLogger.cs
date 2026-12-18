@@ -351,9 +351,63 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_reportUploader.AddToSendBuffer(_stringBuilder.ToString());
 	}
 
+	// Frame time spike tracking. Performance.FPSTimer runs every frame and closes a sample once its
+	// unscaledDeltaTime total reaches 1 s, so the window below is accumulated from that same per-frame
+	// call and closed on the frame Rust writes Performance.current.frameID.
+	private const float FrameTimeSpikeThresholdMs = 100f;
+	private const float FrameTimeSevereSpikeThresholdMs = 250f;
+
+	// Window Rust is currently filling.
+	private float _frameWindowMaxMs;
+	private int _frameWindowOver100Ms;
+	private int _frameWindowOver250Ms;
+	private int _frameWindowLastFrameCount = -1;
+	private bool _frameWindowComplete; // started at a sample boundary and saw every frame since
+
+	// Last closed window, tagged with the frameID of the sample it belongs to (-1 = none/partial).
+	private int _frameSpikeSampleFrameID = -1;
+	private float _frameSpikeSampleMaxMs;
+	private int _frameSpikeSampleOver100Ms;
+	private int _frameSpikeSampleOver250Ms;
+
+	private void TrackFrameTime()
+	{
+		var frameCount = Time.frameCount;
+		if (frameCount == _frameWindowLastFrameCount) return;
+		if (frameCount != _frameWindowLastFrameCount + 1) _frameWindowComplete = false; // missed frames
+		_frameWindowLastFrameCount = frameCount;
+
+		var frameTimeMs = Time.unscaledDeltaTime * 1000f;
+		if (frameTimeMs > _frameWindowMaxMs) _frameWindowMaxMs = frameTimeMs;
+		if (frameTimeMs > FrameTimeSpikeThresholdMs) _frameWindowOver100Ms++;
+		if (frameTimeMs > FrameTimeSevereSpikeThresholdMs) _frameWindowOver250Ms++;
+
+		// FPSTimer sets current.frameID = Time.frameCount only on the frame it closes a sample.
+		if (Performance.current.frameID != frameCount) return;
+
+		if (_frameWindowComplete)
+		{
+			_frameSpikeSampleFrameID = frameCount;
+			_frameSpikeSampleMaxMs = _frameWindowMaxMs;
+			_frameSpikeSampleOver100Ms = _frameWindowOver100Ms;
+			_frameSpikeSampleOver250Ms = _frameWindowOver250Ms;
+		}
+		else
+		{
+			_frameSpikeSampleFrameID = -1;
+		}
+
+		_frameWindowMaxMs = 0f;
+		_frameWindowOver100Ms = 0;
+		_frameWindowOver250Ms = 0;
+		_frameWindowComplete = true;
+	}
+
 	internal void OnPerformanceReportGenerated()
 	{
 		if (!Ready) return;
+		// Runs every frame, before the skip/duplicate returns below, so every sample resets the window.
+		TrackFrameTime();
 		if (!_firstReportGenerated)
 		{
 			_firstReportGenerated = true;
@@ -390,6 +444,17 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_stringBuilder.Append(current.frameTime);
 		_stringBuilder.Append(",average=");
 		_stringBuilder.Append(current.frameTimeAverage);
+		// Only when the spike window exactly matches this sample (not a partial or stale one).
+		if (_frameSpikeSampleFrameID == current.frameID)
+		{
+			_stringBuilder.Append(",max=");
+			_stringBuilder.Append(_frameSpikeSampleMaxMs);
+			_stringBuilder.Append(",over_100ms=");
+			_stringBuilder.Append(_frameSpikeSampleOver100Ms);
+			_stringBuilder.Append("i,over_250ms=");
+			_stringBuilder.Append(_frameSpikeSampleOver250Ms);
+			_stringBuilder.Append("i");
+		}
 		_stringBuilder.Append(" ");
 		_stringBuilder.Append(epochNow);
 		_stringBuilder.Append("\n");
