@@ -88,6 +88,9 @@ If you have made changes to the config file directly, you can run this console c
 ### servermetrics.status
 This command will output whether the Mod is ready to collect metrics, whether the report uploader is sending a http request and how many records are in the send buffer.
 
+# Metrics added in this fork
+- Every timing measurement (`invoke_execution`, `rpc_calls`, `work_queue`, `server_update`, `timewarnings` and `console_commands`) now has `count` (number of calls in the one-second window, integer) and `max` (longest single call in milliseconds, float) fields next to `duration` (the sum of all calls, unchanged). A key with no calls in a window writes no point.
+
 # Remarks
 ### Report Buffer Size
 The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard reports, of which will cause data to be missing from your Grafana dashboard.
