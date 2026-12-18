@@ -71,19 +71,57 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 	private int _lastFrameID;
 	private System.Diagnostics.Process _currentProcess;
 
+	private string _authorizationHeader;
+
 	public Uri BaseUri
 	{
 		get
 		{
-			if (_baseUri != null)
+			if (_baseUri == null)
 			{
-				return _baseUri;
+				BuildWriteEndpoint();
 			}
 
-			_baseUri = new Uri(new Uri(Configuration.DatabaseUrl),
-							   $"/write?db={Configuration.DatabaseName}&precision=ms&u={Configuration.DatabaseUser}&p={Configuration.DatabasePassword}");
 			return _baseUri;
 		}
+	}
+
+	/// <summary>
+	/// "Basic base64(user:password)" for the configured InfluxDB user, or null when no user is configured.
+	/// Never log this value.
+	/// </summary>
+	internal string AuthorizationHeader
+	{
+		get
+		{
+			if (_baseUri == null)
+			{
+				BuildWriteEndpoint();
+			}
+
+			return _authorizationHeader;
+		}
+	}
+
+	/// <summary>
+	/// The single place the InfluxDB write endpoint is built. Credentials are sent as an HTTP Basic
+	/// Authorization header, never in the URL, so they do not end up in proxy or access logs.
+	/// Throws if the configured database url is malformed.
+	/// </summary>
+	private void BuildWriteEndpoint()
+	{
+		var databaseName = Uri.EscapeDataString(Configuration.DatabaseName ?? string.Empty);
+		var writeUri = new Uri(new Uri(Configuration.DatabaseUrl), $"/write?db={databaseName}&precision=ms");
+
+		string authorizationHeader = null;
+		if (!string.IsNullOrEmpty(Configuration.DatabaseUser))
+		{
+			var credentials = Encoding.UTF8.GetBytes(Configuration.DatabaseUser + ":" + (Configuration.DatabasePassword ?? string.Empty));
+			authorizationHeader = "Basic " + Convert.ToBase64String(credentials);
+		}
+
+		_authorizationHeader = authorizationHeader;
+		_baseUri = writeUri;
 	}
 
 	#region Initialization
@@ -149,6 +187,32 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		InvokeRepeating(WorkQueueTimes.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
 		InvokeRepeating(ServerUpdate.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
 		InvokeRepeating(TimeWarnings.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
+
+		InvokeRepeating(LogUploaderStats, 10f, 10f);
+	}
+
+	private static readonly Action<StringBuilder, ReportUploader> UploaderStatsSerializer = (builder, uploader) =>
+	{
+		builder.Append(" buffer=");
+		builder.Append(uploader.BufferSize);
+		builder.Append("i,dropped_buffer_full=");
+		builder.Append(uploader.DroppedBufferFull);
+		builder.Append("i,dropped_rejected=");
+		builder.Append(uploader.DroppedRejected);
+		builder.Append("i,failed_attempts=");
+		builder.Append(uploader.FailedAttempts);
+		builder.Append("i,sent_batches=");
+		builder.Append(uploader.SentBatches);
+		builder.Append("i,paused=");
+		builder.Append(uploader.IsPaused ? "true" : "false");
+	};
+
+	/// <summary>
+	/// Cumulative uploader counters (since load), sent through the normal send buffer every 10 seconds.
+	/// </summary>
+	private void LogUploaderStats()
+	{
+		UploadPacket("rsm_uploader", _reportUploader, UploaderStatsSerializer);
 	}
 
 	#endregion
@@ -632,6 +696,16 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_stringBuilder.AppendLine("Report Uploader:");
 		_stringBuilder.Append("\tRunning: "); _stringBuilder.Append(_reportUploader.IsRunning); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tIn Buffer: "); _stringBuilder.Append(_reportUploader.BufferSize); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tHeld Batch (records awaiting retry): "); _stringBuilder.Append(_reportUploader.HeldBatchRecords); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tPaused (InfluxDB unreachable): "); _stringBuilder.Append(_reportUploader.IsPaused); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tConsecutive Failures: "); _stringBuilder.Append(_reportUploader.ConsecutiveFailures); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tCurrent Backoff: "); _stringBuilder.Append(_reportUploader.CurrentBackoffSeconds.ToString("0")); _stringBuilder.Append("s (next attempt in ");
+		_stringBuilder.Append(_reportUploader.SecondsUntilNextAttempt.ToString("0.0")); _stringBuilder.Append("s)"); _stringBuilder.AppendLine();
+		_stringBuilder.AppendLine("Report Uploader Counters (since load):");
+		_stringBuilder.Append("\tSent Batches: "); _stringBuilder.Append(_reportUploader.SentBatches); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tFailed Attempts (retryable): "); _stringBuilder.Append(_reportUploader.FailedAttempts); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tRecords Dropped (buffer full): "); _stringBuilder.Append(_reportUploader.DroppedBufferFull); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tRecords Dropped (rejected by InfluxDB): "); _stringBuilder.Append(_reportUploader.DroppedRejected); _stringBuilder.AppendLine();
 		arg.ReplyWith(_stringBuilder.ToString());
 	}
 
@@ -709,12 +783,15 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 
 	private void LoadConfiguration()
 	{
+		// Drop the cached endpoint and auth header so they are rebuilt from the new configuration.
+		_baseUri = null;
+		_authorizationHeader = null;
 		try
 		{
 			var configStr = File.ReadAllText(ConfigurationPath);
 			Configuration = JsonConvert.DeserializeObject<ConfigData>(configStr) ?? new ConfigData();
-			var uri = new Uri(Configuration.DatabaseUrl);
-			_baseUri = new Uri(uri, $"/write?db={Configuration.DatabaseName}&precision=ms&u={Configuration.DatabaseUser}&p={Configuration.DatabasePassword}");
+			BuildWriteEndpoint(); // also validates the url: a malformed one throws and loads defaults below
+			_reportUploader?.RetryNow();
 		}
 		catch
 		{
