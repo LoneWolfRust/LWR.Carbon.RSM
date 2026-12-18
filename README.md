@@ -69,7 +69,7 @@ The minimum value this field can be set to it 1000.
 
 > **NOTE**: 200 -> 600 pop servers have been tested without issue with this set to 1000
 
-## Metrics added in this fork
+# Metrics added in this fork
 ### frametime
 `instant` is the mean frame time over Rust's one-second performance sample, so a single long freeze is averaged away. The same `frametime` point now also carries these fields, measured over exactly the same sample window:
 
@@ -80,6 +80,12 @@ The minimum value this field can be set to it 1000.
 | `over_250ms` | integer | Number of frames in the sample longer than 250 ms |
 
 These fields are left out of a point when its sample window was not fully observed, such as the first sample after the Mod becomes ready.
+
+### Timings
+Every timing measurement (`invoke_execution`, `rpc_calls`, `work_queue`, `server_update`, `timewarnings` and `console_commands`) now has `count` (number of calls in the one-second window, integer) and `max` (longest single call in milliseconds, float) fields next to `duration` (the sum of all calls, unchanged). A key with no calls in a window writes no point. Their decimal numbers are always written with a `.`, whatever the server's locale.
+
+### rsm_uploader
+The uploader's own counters, every 10 seconds; see `servermetrics.status` below.
 
 # Commands
 ### servermetrics.reloadcfg
@@ -95,9 +101,6 @@ It also prints cumulative counters (since the Mod was loaded):
 - **Records Dropped (rejected by InfluxDB)**: records in batches InfluxDB refused with a non-retryable error (for example 400, or 401/403 for bad credentials).
 
 The same counters are written to InfluxDB every 10 seconds as the `rsm_uploader` measurement (fields `buffer`, `dropped_buffer_full`, `dropped_rejected`, `failed_attempts`, `sent_batches` and `paused`). The counters are cumulative since load, so use `difference()` or `non_negative_difference()` in Grafana to graph them per interval.
-
-# Metrics added in this fork
-- Every timing measurement (`invoke_execution`, `rpc_calls`, `work_queue`, `server_update`, `timewarnings` and `console_commands`) now has `count` (number of calls in the one-second window, integer) and `max` (longest single call in milliseconds, float) fields next to `duration` (the sum of all calls, unchanged). A key with no calls in a window writes no point.
 
 # Remarks
 ### Report Buffer Size
