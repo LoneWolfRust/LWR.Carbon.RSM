@@ -203,8 +203,9 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		builder.Append(uploader.FailedAttempts);
 		builder.Append("i,sent_batches=");
 		builder.Append(uploader.SentBatches);
-		builder.Append("i,paused=");
-		builder.Append(uploader.IsPaused ? "true" : "false");
+		builder.Append("i,consecutive_failures=");
+		builder.Append(uploader.ConsecutiveFailures);
+		builder.Append("i");
 	};
 
 	/// <summary>
@@ -697,15 +698,13 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_stringBuilder.Append("\tRunning: "); _stringBuilder.Append(_reportUploader.IsRunning); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tIn Buffer: "); _stringBuilder.Append(_reportUploader.BufferSize); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tHeld Batch (records awaiting retry): "); _stringBuilder.Append(_reportUploader.HeldBatchRecords); _stringBuilder.AppendLine();
-		_stringBuilder.Append("\tPaused (InfluxDB unreachable): "); _stringBuilder.Append(_reportUploader.IsPaused); _stringBuilder.AppendLine();
-		_stringBuilder.Append("\tConsecutive Failures: "); _stringBuilder.Append(_reportUploader.ConsecutiveFailures); _stringBuilder.AppendLine();
-		_stringBuilder.Append("\tCurrent Backoff: "); _stringBuilder.Append(_reportUploader.CurrentBackoffSeconds.ToString("0")); _stringBuilder.Append("s (next attempt in ");
-		_stringBuilder.Append(_reportUploader.SecondsUntilNextAttempt.ToString("0.0")); _stringBuilder.Append("s)"); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tFailed Attempts In A Row: "); _stringBuilder.Append(_reportUploader.ConsecutiveFailures); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tNext Attempt In: "); _stringBuilder.Append(_reportUploader.SecondsUntilNextAttempt.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)); _stringBuilder.Append("s"); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tDropped (Buffer Full): "); _stringBuilder.Append(_reportUploader.DroppedBufferFull); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tDropped (Refused By InfluxDB): "); _stringBuilder.Append(_reportUploader.DroppedRejected); _stringBuilder.AppendLine();
 		_stringBuilder.AppendLine("Report Uploader Counters (since load):");
 		_stringBuilder.Append("\tSent Batches: "); _stringBuilder.Append(_reportUploader.SentBatches); _stringBuilder.AppendLine();
-		_stringBuilder.Append("\tFailed Attempts (retryable): "); _stringBuilder.Append(_reportUploader.FailedAttempts); _stringBuilder.AppendLine();
-		_stringBuilder.Append("\tRecords Dropped (buffer full): "); _stringBuilder.Append(_reportUploader.DroppedBufferFull); _stringBuilder.AppendLine();
-		_stringBuilder.Append("\tRecords Dropped (rejected by InfluxDB): "); _stringBuilder.Append(_reportUploader.DroppedRejected); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tFailed Attempts: "); _stringBuilder.Append(_reportUploader.FailedAttempts); _stringBuilder.AppendLine();
 		arg.ReplyWith(_stringBuilder.ToString());
 	}
 

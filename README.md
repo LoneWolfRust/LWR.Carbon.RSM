@@ -92,26 +92,26 @@ The uploader's own counters, every 10 seconds; see `servermetrics.status` below.
 If you have made changes to the config file directly, you can run this console command and it will load the changes.
 
 ### servermetrics.status
-This command will output whether the Mod is ready to collect metrics, whether the report uploader is running, how many records are in the send buffer and how many are held in a batch awaiting retry. It also shows whether uploads are paused because InfluxDB is unreachable, the number of consecutive failures, the current retry backoff and the time until the next attempt.
+This command will output whether the Mod is ready to collect metrics, whether the report uploader is running, how many records are in the send buffer and how many are held in a batch awaiting retry. It also shows how many attempts in a row have failed, the time until the next attempt, and how many records were dropped because the buffer was full or InfluxDB refused them.
 
-It also prints cumulative counters (since the Mod was loaded):
+The counters (since the Mod was loaded):
 - **Sent Batches**: batches accepted by InfluxDB.
-- **Failed Attempts**: send attempts that failed with a retryable error (network error, HTTP 5xx, 408 or 429).
-- **Records Dropped (buffer full)**: records discarded because the send buffer was full.
-- **Records Dropped (rejected by InfluxDB)**: records in batches InfluxDB refused with a non-retryable error (for example 400, or 401/403 for bad credentials).
+- **Failed Attempts**: send attempts that failed and will be retried (no answer, a timeout, HTTP 401, 403, 408, 429 or 5xx).
+- **Dropped (Buffer Full)**: records discarded because the send buffer was full.
+- **Dropped (Refused By InfluxDB)**: records in batches InfluxDB refused for good (any other HTTP error, for example 400 bad line protocol or 404 no such database).
 
-The same counters are written to InfluxDB every 10 seconds as the `rsm_uploader` measurement (fields `buffer`, `dropped_buffer_full`, `dropped_rejected`, `failed_attempts`, `sent_batches` and `paused`). The counters are cumulative since load, so use `difference()` or `non_negative_difference()` in Grafana to graph them per interval.
+The same counters are written to InfluxDB every 10 seconds as the `rsm_uploader` measurement (fields `buffer`, `dropped_buffer_full`, `dropped_rejected`, `failed_attempts`, `sent_batches` and `consecutive_failures`). The counters are cumulative since load, so use `difference()` or `non_negative_difference()` in Grafana to graph them per interval.
 
 # Remarks
 ### Report Buffer Size
-The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard the oldest reports, of which will cause data to be missing from your Grafana dashboard. Every discarded report is counted in `Records Dropped (buffer full)`.
+The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard the oldest reports, of which will cause data to be missing from your Grafana dashboard. Every discarded report is counted in `Dropped (Buffer Full)`.
 
 If you plan to play around with the `Amount of metrics to submit in each request` configuration variable, ensure you watch the size of the report buffer.
 
 ### Retries and outages
-A batch that fails with a retryable error (network error, HTTP 5xx, 408 or 429) is not lost: it is held and retried with exponential backoff (1s, 2s, 4s, ... capped at 60s, with a little jitter). A batch rejected with any other HTTP error (such as 400, or 401/403 for bad credentials) is dropped, counted, and logged with its status code (plus the response body when `Debug Logging` is enabled); repeat rejections are summarised every 5 seconds.
+Uploads are sent with .NET's `HttpWebRequest` on a background thread, not `UnityWebRequest`: since Rust's 2026-12-18 build, Unity refuses any `UnityWebRequest` to a plain `http://` URL.
 
-After 3 consecutive failed attempts the uploader pauses and logs a single warning (`InfluxDB unreachable (...), pausing uploads`). While paused it only retries the held batch, once per backoff interval, and keeps buffering new reports up to the buffer limit. When InfluxDB answers again it logs one line saying how long it was unreachable and how many reports were dropped while paused, then resumes sending the backlog. Running `servermetrics.reloadcfg` skips the remaining backoff wait, so a corrected URL or password is tried straight away.
+The uploader sends one batch at a time. A batch that fails with no answer, a timeout, or HTTP 401, 403, 408, 429 or 5xx is not lost: it is held and sent again first, after 1, 2, 4, 8, 16 and 32 seconds, then every 60 seconds. New reports keep buffering meanwhile, up to the buffer limit. The 1st, 2nd, 4th, 8th ... failure in a row writes a warning, so a long outage writes a dozen lines rather than one per attempt, and one line is written when InfluxDB is reachable again. A batch refused with any other HTTP error (such as 400 or 404) is dropped, counted, and logged with its status code (plus the response body when `Debug Logging` is enabled); repeat refusals are summarised every 5 seconds. Running `servermetrics.reloadcfg` skips the remaining wait, so a corrected URL or password is tried straight away.
 
 # Securing InfluxDB 1.8
 **IMPORTANT - Failure to secure your InfluxDB can result in your data being accessible to the general public! Please follow all steps below**
