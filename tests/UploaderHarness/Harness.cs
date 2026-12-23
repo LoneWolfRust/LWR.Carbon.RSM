@@ -36,10 +36,22 @@ internal static class Harness
         if (!ok) _failures++;
     }
 
-    // The write URL exactly as MetricsLogger builds it.
+    // A write URL with the credentials in its query, as MetricsLogger built it before it moved
+    // them to a Basic Authorization header. Kept to check InfluxWriter still scrubs such a URL.
     private static Uri WriteUri(Uri influx, string db, string password)
     {
         return new Uri(influx, $"/write?db={db}&precision=ms&u=writer&p={password}");
+    }
+
+    // The write URL and header exactly as MetricsLogger.BuildWriteEndpoint builds them.
+    private static Uri PlainWriteUri(Uri influx, string db)
+    {
+        return new Uri(influx, $"/write?db={Uri.EscapeDataString(db)}&precision=ms");
+    }
+
+    private static string BasicAuth(string user, string password)
+    {
+        return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password));
     }
 
     private static byte[] Lines(string text)
@@ -90,6 +102,16 @@ internal static class Harness
         var wrongPassword = InfluxWriter.Post(WriteUri(influx, "harness", "wrongpassword9"), Lines($"harness_test value=3i {stamp}\n"), 15000);
         Check(wrongPassword.Outcome == SendOutcome.Retry && wrongPassword.StatusCode == 401, "influx: a wrong password is HTTP 401 and kept for a retry (" + Describe(wrongPassword) + ")");
         Check(!Leaks(wrongPassword, "wrongpassword9"), "influx: the 401's error and body do not contain the password");
+
+        var headerOk = InfluxWriter.Post(PlainWriteUri(influx, "harness"), Lines($"harness_test,server=h value=5i {stamp + 2}\n"), 15000, BasicAuth("writer", WriterPassword));
+        Check(headerOk.Outcome == SendOutcome.Sent && headerOk.StatusCode == 204, "influx: Basic auth in a header with no credentials in the URL is sent, HTTP 204 (" + Describe(headerOk) + ")");
+
+        var noAuth = InfluxWriter.Post(PlainWriteUri(influx, "harness"), Lines($"harness_test value=6i {stamp}\n"), 15000);
+        Check(noAuth.Outcome == SendOutcome.Retry && noAuth.StatusCode == 401, "influx: no credentials at all is HTTP 401 and kept for a retry (" + Describe(noAuth) + ")");
+
+        var headerWrong = InfluxWriter.Post(PlainWriteUri(influx, "harness"), Lines($"harness_test value=7i {stamp}\n"), 15000, BasicAuth("writer", "wrongpassword8"));
+        Check(headerWrong.Outcome == SendOutcome.Retry && headerWrong.StatusCode == 401, "influx: a wrong password in the header is HTTP 401 and kept for a retry (" + Describe(headerWrong) + ")");
+        Check(!Leaks(headerWrong, "wrongpassword8") && !Leaks(headerWrong, BasicAuth("writer", "wrongpassword8").Substring(6)), "influx: the header 401's error and body contain neither the password nor its Base64");
 
         var badLine = InfluxWriter.Post(WriteUri(influx, "harness", WriterPassword), Lines("this is not line protocol\n"), 15000);
         Check(badLine.Outcome == SendOutcome.Reject && badLine.StatusCode == 400, "influx: bad line protocol is HTTP 400 and dropped (" + Describe(badLine) + ")");

@@ -41,7 +41,10 @@ namespace RustServerMetrics
     {
         private const int MaxBodyChars = 512;
 
-        public static SendResult Post(Uri uri, byte[] body, int timeoutMs)
+        // authorization, when not null, is sent as the Authorization header (MetricsLogger builds
+        // "Basic base64(user:password)"), so the credentials stay out of the URL. Older callers
+        // that put u= and p= in the URL still work: Scrub keeps the query out of every message.
+        public static SendResult Post(Uri uri, byte[] body, int timeoutMs, string authorization = null)
         {
             HttpWebResponse response = null;
             try
@@ -53,8 +56,12 @@ namespace RustServerMetrics
                 request.Timeout = timeoutMs;
                 request.ReadWriteTimeout = timeoutMs;
                 request.KeepAlive = false; // a new connection per batch; see the class comment
-                request.AllowAutoRedirect = false; // the URL carries the credentials; never send them on to another address
+                request.AllowAutoRedirect = false; // the request carries credentials; never send them on to another address
                 request.ServicePoint.Expect100Continue = false;
+                if (authorization != null)
+                {
+                    request.Headers[HttpRequestHeader.Authorization] = authorization;
+                }
 
                 using (var stream = request.GetRequestStream())
                 {

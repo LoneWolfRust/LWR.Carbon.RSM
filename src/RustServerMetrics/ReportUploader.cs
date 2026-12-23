@@ -18,6 +18,9 @@ internal class ReportUploader : MonoBehaviour
 
     private bool _isRunning;
     private int _consecutiveFailures;
+    private float _nextAttemptAt;
+    private long _failedAttempts;
+    private long _sentBatches;
     private MetricsLogger _metricsLogger;
 
     private bool _throttleHttpErrorMessages;
@@ -35,8 +38,13 @@ internal class ReportUploader : MonoBehaviour
     public bool IsRunning => _isRunning;
     public int BufferSize => _queue.Count;
     public int ConsecutiveFailures => _consecutiveFailures;
+    public int HeldBatchRecords => _queue.HeldRecords;
+    public float SecondsUntilNextAttempt => Math.Max(0f, _nextAttemptAt - Time.realtimeSinceStartup);
     public long DroppedBufferFull => _queue.DroppedBufferFull;
     public long DroppedRejected => _queue.DroppedRejected;
+    // Cumulative since load, for servermetrics.status and the rsm_uploader measurement.
+    public long FailedAttempts => _failedAttempts;
+    public long SentBatches => _sentBatches;
 
     public ReportUploader()
     {
@@ -90,8 +98,16 @@ internal class ReportUploader : MonoBehaviour
                 var retryDelay = HandleResult(send, records);
                 if (retryDelay > 0f)
                 {
-                    yield return new WaitForSecondsRealtime(retryDelay);
+                    // Polled each frame rather than WaitForSecondsRealtime, so RetryNow (called on a
+                    // config reload) can cut the wait short and a corrected URL or password is tried at once.
+                    _nextAttemptAt = Time.realtimeSinceStartup + retryDelay;
+                    while (Time.realtimeSinceStartup < _nextAttemptAt)
+                    {
+                        yield return null;
+                    }
                 }
+
+                _nextAttemptAt = 0f;
             }
         }
         finally
@@ -113,7 +129,8 @@ internal class ReportUploader : MonoBehaviour
 
             records = _queue.HeldRecords;
             var uri = _metricsLogger.BaseUri;
-            send = Task.Run(() => InfluxWriter.Post(uri, batch, RequestTimeoutMs));
+            var authorization = _metricsLogger.AuthorizationHeader;
+            send = Task.Run(() => InfluxWriter.Post(uri, batch, RequestTimeoutMs, authorization));
             return true;
         }
         catch (Exception ex)
@@ -136,6 +153,7 @@ internal class ReportUploader : MonoBehaviour
             {
                 case SendOutcome.Sent:
                     _queue.Sent();
+                    _sentBatches++;
                     if (_consecutiveFailures > 0)
                     {
                         Debug.Log($"[ServerMetrics] Metrics are reaching InfluxDB again after {_consecutiveFailures} failed attempt(s); {_queue.Count} records still waiting");
@@ -151,6 +169,7 @@ internal class ReportUploader : MonoBehaviour
 
                 default:
                     _consecutiveFailures++;
+                    _failedAttempts++;
                     var delay = RetryDelaySeconds(_consecutiveFailures);
                     // Log the 1st, 2nd, 4th, 8th... failure in a row: an outage of hours writes a dozen lines, not thousands.
                     if ((_consecutiveFailures & (_consecutiveFailures - 1)) == 0)
@@ -200,6 +219,13 @@ internal class ReportUploader : MonoBehaviour
     void OnDestroy()
     {
         Stop();
+    }
+
+    // Ends the current retry wait, so the held batch is tried on the next frame. Called after a
+    // config reload, when a corrected URL or password should not wait up to 60 seconds.
+    public void RetryNow()
+    {
+        _nextAttemptAt = 0f;
     }
 
     // Stops sending. A request already in flight finishes on its thread and its result is
