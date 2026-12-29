@@ -71,19 +71,57 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 	private int _lastFrameID;
 	private System.Diagnostics.Process _currentProcess;
 
+	private string _authorizationHeader;
+
 	public Uri BaseUri
 	{
 		get
 		{
-			if (_baseUri != null)
+			if (_baseUri == null)
 			{
-				return _baseUri;
+				BuildWriteEndpoint();
 			}
 
-			_baseUri = new Uri(new Uri(Configuration.DatabaseUrl),
-							   $"/write?db={Configuration.DatabaseName}&precision=ms&u={Configuration.DatabaseUser}&p={Configuration.DatabasePassword}");
 			return _baseUri;
 		}
+	}
+
+	/// <summary>
+	/// "Basic base64(user:password)" for the configured InfluxDB user, or null when no user is configured.
+	/// Never log this value.
+	/// </summary>
+	internal string AuthorizationHeader
+	{
+		get
+		{
+			if (_baseUri == null)
+			{
+				BuildWriteEndpoint();
+			}
+
+			return _authorizationHeader;
+		}
+	}
+
+	/// <summary>
+	/// The single place the InfluxDB write endpoint is built. Credentials are sent as an HTTP Basic
+	/// Authorization header, never in the URL, so they do not end up in proxy or access logs.
+	/// Throws if the configured database url is malformed.
+	/// </summary>
+	private void BuildWriteEndpoint()
+	{
+		var databaseName = Uri.EscapeDataString(Configuration.DatabaseName ?? string.Empty);
+		var writeUri = new Uri(new Uri(Configuration.DatabaseUrl), $"/write?db={databaseName}&precision=ms");
+
+		string authorizationHeader = null;
+		if (!string.IsNullOrEmpty(Configuration.DatabaseUser))
+		{
+			var credentials = Encoding.UTF8.GetBytes(Configuration.DatabaseUser + ":" + (Configuration.DatabasePassword ?? string.Empty));
+			authorizationHeader = "Basic " + Convert.ToBase64String(credentials);
+		}
+
+		_authorizationHeader = authorizationHeader;
+		_baseUri = writeUri;
 	}
 
 	#region Initialization
@@ -149,6 +187,33 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		InvokeRepeating(WorkQueueTimes.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
 		InvokeRepeating(ServerUpdate.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
 		InvokeRepeating(TimeWarnings.SerializeToStringBuilder, UnityEngine.Random.Range(0f, 1f), 1f);
+
+		InvokeRepeating(LogUploaderStats, 10f, 10f);
+	}
+
+	private static readonly Action<StringBuilder, ReportUploader> UploaderStatsSerializer = (builder, uploader) =>
+	{
+		builder.Append(" buffer=");
+		builder.Append(uploader.BufferSize);
+		builder.Append("i,dropped_buffer_full=");
+		builder.Append(uploader.DroppedBufferFull);
+		builder.Append("i,dropped_rejected=");
+		builder.Append(uploader.DroppedRejected);
+		builder.Append("i,failed_attempts=");
+		builder.Append(uploader.FailedAttempts);
+		builder.Append("i,sent_batches=");
+		builder.Append(uploader.SentBatches);
+		builder.Append("i,consecutive_failures=");
+		builder.Append(uploader.ConsecutiveFailures);
+		builder.Append("i");
+	};
+
+	/// <summary>
+	/// Cumulative uploader counters (since load), sent through the normal send buffer every 10 seconds.
+	/// </summary>
+	private void LogUploaderStats()
+	{
+		UploadPacket("rsm_uploader", _reportUploader, UploaderStatsSerializer);
 	}
 
 	#endregion
@@ -353,9 +418,63 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_reportUploader.AddToSendBuffer(_stringBuilder.ToString());
 	}
 
+	// Frame time spike tracking. Performance.FPSTimer runs every frame and closes a sample once its
+	// unscaledDeltaTime total reaches 1 s, so the window below is accumulated from that same per-frame
+	// call and closed on the frame Rust writes Performance.current.frameID.
+	private const float FrameTimeSpikeThresholdMs = 100f;
+	private const float FrameTimeSevereSpikeThresholdMs = 250f;
+
+	// Window Rust is currently filling.
+	private float _frameWindowMaxMs;
+	private int _frameWindowOver100Ms;
+	private int _frameWindowOver250Ms;
+	private int _frameWindowLastFrameCount = -1;
+	private bool _frameWindowComplete; // started at a sample boundary and saw every frame since
+
+	// Last closed window, tagged with the frameID of the sample it belongs to (-1 = none/partial).
+	private int _frameSpikeSampleFrameID = -1;
+	private float _frameSpikeSampleMaxMs;
+	private int _frameSpikeSampleOver100Ms;
+	private int _frameSpikeSampleOver250Ms;
+
+	private void TrackFrameTime()
+	{
+		var frameCount = Time.frameCount;
+		if (frameCount == _frameWindowLastFrameCount) return;
+		if (frameCount != _frameWindowLastFrameCount + 1) _frameWindowComplete = false; // missed frames
+		_frameWindowLastFrameCount = frameCount;
+
+		var frameTimeMs = Time.unscaledDeltaTime * 1000f;
+		if (frameTimeMs > _frameWindowMaxMs) _frameWindowMaxMs = frameTimeMs;
+		if (frameTimeMs > FrameTimeSpikeThresholdMs) _frameWindowOver100Ms++;
+		if (frameTimeMs > FrameTimeSevereSpikeThresholdMs) _frameWindowOver250Ms++;
+
+		// FPSTimer sets current.frameID = Time.frameCount only on the frame it closes a sample.
+		if (Performance.current.frameID != frameCount) return;
+
+		if (_frameWindowComplete)
+		{
+			_frameSpikeSampleFrameID = frameCount;
+			_frameSpikeSampleMaxMs = _frameWindowMaxMs;
+			_frameSpikeSampleOver100Ms = _frameWindowOver100Ms;
+			_frameSpikeSampleOver250Ms = _frameWindowOver250Ms;
+		}
+		else
+		{
+			_frameSpikeSampleFrameID = -1;
+		}
+
+		_frameWindowMaxMs = 0f;
+		_frameWindowOver100Ms = 0;
+		_frameWindowOver250Ms = 0;
+		_frameWindowComplete = true;
+	}
+
 	internal void OnPerformanceReportGenerated()
 	{
 		if (!Ready) return;
+		// Runs every frame, before the skip/duplicate returns below, so every sample resets the window.
+		TrackFrameTime();
 		if (!_firstReportGenerated)
 		{
 			_firstReportGenerated = true;
@@ -392,6 +511,17 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_stringBuilder.Append(current.frameTime);
 		_stringBuilder.Append(",average=");
 		_stringBuilder.Append(current.frameTimeAverage);
+		// Only when the spike window exactly matches this sample (not a partial or stale one).
+		if (_frameSpikeSampleFrameID == current.frameID)
+		{
+			_stringBuilder.Append(",max=");
+			_stringBuilder.Append(_frameSpikeSampleMaxMs);
+			_stringBuilder.Append(",over_100ms=");
+			_stringBuilder.Append(_frameSpikeSampleOver100Ms);
+			_stringBuilder.Append("i,over_250ms=");
+			_stringBuilder.Append(_frameSpikeSampleOver250Ms);
+			_stringBuilder.Append("i");
+		}
 		_stringBuilder.Append(" ");
 		_stringBuilder.Append(epochNow);
 		_stringBuilder.Append("\n");
@@ -569,9 +699,14 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 		_stringBuilder.AppendLine("Report Uploader:");
 		_stringBuilder.Append("\tRunning: "); _stringBuilder.Append(_reportUploader.IsRunning); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tIn Buffer: "); _stringBuilder.Append(_reportUploader.BufferSize); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tHeld Batch (records awaiting retry): "); _stringBuilder.Append(_reportUploader.HeldBatchRecords); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tFailed Attempts In A Row: "); _stringBuilder.Append(_reportUploader.ConsecutiveFailures); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tNext Attempt In: "); _stringBuilder.Append(_reportUploader.SecondsUntilNextAttempt.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)); _stringBuilder.Append("s"); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tDropped (Buffer Full): "); _stringBuilder.Append(_reportUploader.DroppedBufferFull); _stringBuilder.AppendLine();
 		_stringBuilder.Append("\tDropped (Refused By InfluxDB): "); _stringBuilder.Append(_reportUploader.DroppedRejected); _stringBuilder.AppendLine();
+		_stringBuilder.AppendLine("Report Uploader Counters (since load):");
+		_stringBuilder.Append("\tSent Batches: "); _stringBuilder.Append(_reportUploader.SentBatches); _stringBuilder.AppendLine();
+		_stringBuilder.Append("\tFailed Attempts: "); _stringBuilder.Append(_reportUploader.FailedAttempts); _stringBuilder.AppendLine();
 		arg.ReplyWith(_stringBuilder.ToString());
 	}
 
@@ -649,12 +784,15 @@ public class MetricsLogger : SingletonComponent<MetricsLogger>
 
 	private void LoadConfiguration()
 	{
+		// Drop the cached endpoint and auth header so they are rebuilt from the new configuration.
+		_baseUri = null;
+		_authorizationHeader = null;
 		try
 		{
 			var configStr = File.ReadAllText(ConfigurationPath);
 			Configuration = JsonConvert.DeserializeObject<ConfigData>(configStr) ?? new ConfigData();
-			var uri = new Uri(Configuration.DatabaseUrl);
-			_baseUri = new Uri(uri, $"/write?db={Configuration.DatabaseName}&precision=ms&u={Configuration.DatabaseUser}&p={Configuration.DatabasePassword}");
+			BuildWriteEndpoint(); // also validates the url: a malformed one throws and loads defaults below
+			_reportUploader?.RetryNow();
 		}
 		catch
 		{

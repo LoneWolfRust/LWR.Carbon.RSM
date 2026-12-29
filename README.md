@@ -77,18 +77,49 @@ If set to true, the mod gathers per-player metrics every second: the client perf
 ### Gather Player Latency
 *Lone Wolf Rust.* If set to false, the mod stops writing `connection_latency`, the one measurement that tags each player's IP address, while `client_performance` goes on. It does nothing while `Gather Player Averages` is false. Defaults to true, so a config written before it behaves as before; the mod adds it to the file on the next load.
 
+# Metrics added in this fork
+### frametime
+`instant` is the mean frame time over Rust's one-second performance sample, so a single long freeze is averaged away. The same `frametime` point now also carries these fields, measured over exactly the same sample window:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `max` | float (ms) | Longest single frame in the sample |
+| `over_100ms` | integer | Number of frames in the sample longer than 100 ms |
+| `over_250ms` | integer | Number of frames in the sample longer than 250 ms |
+
+These fields are left out of a point when its sample window was not fully observed, such as the first sample after the Mod becomes ready.
+
+### Timings
+Every timing measurement (`invoke_execution`, `rpc_calls`, `work_queue`, `server_update`, `timewarnings` and `console_commands`) now has `count` (number of calls in the one-second window, integer) and `max` (longest single call in milliseconds, float) fields next to `duration` (the sum of all calls, unchanged). A key with no calls in a window writes no point. Their decimal numbers are always written with a `.`, whatever the server's locale.
+
+### rsm_uploader
+The uploader's own counters, every 10 seconds; see `servermetrics.status` below.
+
 # Commands
 ### servermetrics.reloadcfg
 If you have made changes to the config file directly, you can run this console command and it will load the changes.
 
 ### servermetrics.status
-This command will output whether the Mod is ready to collect metrics, whether the report uploader is sending a http request and how many records are in the send buffer.
+This command will output whether the Mod is ready to collect metrics, whether the report uploader is running, how many records are in the send buffer and how many are held in a batch awaiting retry. It also shows how many attempts in a row have failed, the time until the next attempt, and how many records were dropped because the buffer was full or InfluxDB refused them.
+
+The counters (since the Mod was loaded):
+- **Sent Batches**: batches accepted by InfluxDB.
+- **Failed Attempts**: send attempts that failed and will be retried (no answer, a timeout, HTTP 401, 403, 408, 429 or 5xx).
+- **Dropped (Buffer Full)**: records discarded because the send buffer was full.
+- **Dropped (Refused By InfluxDB)**: records in batches InfluxDB refused for good (any other HTTP error, for example 400 bad line protocol or 404 no such database).
+
+The same counters are written to InfluxDB every 10 seconds as the `rsm_uploader` measurement (fields `buffer`, `dropped_buffer_full`, `dropped_rejected`, `failed_attempts`, `sent_batches` and `consecutive_failures`). The counters are cumulative since load, so use `difference()` or `non_negative_difference()` in Grafana to graph them per interval.
 
 # Remarks
 ### Report Buffer Size
-The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard reports, of which will cause data to be missing from your Grafana dashboard.
+The report buffer is hardcoded to a size of 100,000 reports, once this buffer size is exceeded, the Mod will begin to discard the oldest reports, of which will cause data to be missing from your Grafana dashboard. Every discarded report is counted in `Dropped (Buffer Full)`.
 
 If you plan to play around with the `Amount of metrics to submit in each request` configuration variable, ensure you watch the size of the report buffer.
+
+### Retries and outages
+Uploads are sent with .NET's `HttpWebRequest` on a background thread, not `UnityWebRequest`: since Rust's 2026-12-18 build, Unity refuses any `UnityWebRequest` to a plain `http://` URL.
+
+The uploader sends one batch at a time. A batch that fails with no answer, a timeout, or HTTP 401, 403, 408, 429 or 5xx is not lost: it is held and sent again first, after 1, 2, 4, 8, 16 and 32 seconds, then every 60 seconds. New reports keep buffering meanwhile, up to the buffer limit. The 1st, 2nd, 4th, 8th ... failure in a row writes a warning, so a long outage writes a dozen lines rather than one per attempt, and one line is written when InfluxDB is reachable again. A batch refused with any other HTTP error (such as 400 or 404) is dropped, counted, and logged with its status code (plus the response body when `Debug Logging` is enabled); repeat refusals are summarised every 5 seconds. Running `servermetrics.reloadcfg` skips the remaining wait, so a corrected URL or password is tried straight away.
 
 # Securing InfluxDB 1.8
 **IMPORTANT - Failure to secure your InfluxDB can result in your data being accessible to the general public! Please follow all steps below**
@@ -120,6 +151,8 @@ If you plan to play around with the `Amount of metrics to submit in each request
     CREATE USER <username> WITH PASSWORD '<password>' WITH ALL PRIVILEGES
     ```
     - Optionally, create additional users with fewer privileges as needed.
+
+> **NOTE**: The Mod sends the configured `Influx Database User` and `Influx Database Password` as an HTTP Basic `Authorization` header, not in the URL, so they do not appear in proxy or web server access logs. InfluxDB 1.8 accepts Basic auth when `auth-enabled = true`. Use HTTPS (below) so the header is encrypted in transit. If `Influx Database User` is empty, no credentials are sent.
 
 ## Secure the InfluxDB with HTTPS
 
