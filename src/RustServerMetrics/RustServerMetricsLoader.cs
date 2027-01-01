@@ -1,7 +1,12 @@
 ﻿using System.Collections.Generic;
 using System.Reflection;
+#if CARBON3
+using Carbon;
+using Carbon.Events;
+#else
 using API.Assembly;
 using API.Events;
+#endif
 using HarmonyLib;
 using UnityEngine;
 
@@ -30,12 +35,22 @@ public class RustServerMetricsLoader : IModulePackage
 			Carbon.Components.Harmony.PatchAll(Assembly.GetExecutingAssembly());
 
 			MetricsLogger.Initialize();
+
+#if CARBON3
+			// This event can fire more than once; keep a single subscription.
+			Carbon.Community.Runtime.Scheduler.OnLateUpdate -= HarmonyPatches.OxideMod_OnFrame_Patch.Prefix;
+			Carbon.Community.Runtime.Scheduler.OnLateUpdate += HarmonyPatches.OxideMod_OnFrame_Patch.Prefix;
+#endif
 		});
 	}
 
 	public void OnUnloaded(System.EventArgs args)
 	{
 		MetricsLogger.IsReady = false;
+
+#if CARBON3
+		Carbon.Community.Runtime.Scheduler.OnLateUpdate -= HarmonyPatches.OxideMod_OnFrame_Patch.Prefix;
+#endif
 
 		__harmonyInstance?.UnpatchAll();
 		foreach (var instance in __modTimeWarningsHarmonyInstances)

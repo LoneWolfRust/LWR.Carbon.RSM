@@ -23,6 +23,10 @@ public static class OxideMod_OnFrame_Patch
 	[HarmonyPrepare]
 	public static bool Prepare()
 	{
+#if CARBON3
+		// Carbon 3 has no CarbonProcessor.Update to patch; the loader subscribes Prefix to its scheduler instead.
+		return false;
+#else
 		var assemblies = AppDomain.CurrentDomain.GetAssemblies();
 		foreach (var assembly in assemblies)
 		{
@@ -42,6 +46,7 @@ public static class OxideMod_OnFrame_Patch
 		}
 
 		return true;
+#endif
 	}
 
 	[HarmonyTargetMethods]
@@ -94,10 +99,20 @@ public static class OxideMod_OnFrame_Patch
 		{
 			var temp = Pool.Get<Dictionary<string, double>>();
 
+#if CARBON3
+			foreach (var package in Carbon.Core.ModLoader.Packages)
+			{
+				foreach (var plugin in package.Plugins)
+				{
+					temp[plugin.Name] = plugin.TotalHookTime.TotalSeconds;
+				}
+			}
+#else
 			foreach (var plugin in Community.Runtime.Plugins.Plugins)
 			{
 				temp.Add(plugin.Name, plugin.TotalHookTime.TotalSeconds);
 			}
+#endif
 
 			MetricsLogger.Instance.OnOxidePluginMetrics(temp);
 
@@ -108,10 +123,17 @@ public static class OxideMod_OnFrame_Patch
 		{
 			var temp = Pool.Get<Dictionary<string, double>>();
 
+#if CARBON3
+			foreach (var module in Community.Runtime.Modules.All)
+			{
+				temp[module.Name] = module.TotalHookTime.TotalSeconds;
+			}
+#else
 			foreach (var module in Community.Runtime.ModuleProcessor.Modules)
 			{
 				temp.Add(module.Name, module.TotalHookTime.TotalSeconds);
 			}
+#endif
 
 			MetricsLogger.Instance.OnCarbonModuleMetrics(temp);
 

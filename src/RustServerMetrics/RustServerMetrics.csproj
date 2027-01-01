@@ -44,13 +44,25 @@
 		<ErrorReport>prompt</ErrorReport>
 	</PropertyGroup>
 
+	<!-- Carbon 3 build: dotnet build -c Linux -p:Carbon3=true -p:Carbon3Dir=<Carbon 3 folder>/carbon/managed
+	     Carbon moved the types this module uses, so one DLL cannot serve both 2.x and 3.x. -->
+	<PropertyGroup Condition="'$(Carbon3)' == 'true'">
+		<DefineConstants>$(DefineConstants);CARBON3</DefineConstants>
+	</PropertyGroup>
+	<ItemGroup Condition="'$(Carbon3)' == 'true'">
+		<Reference Include="$(Carbon3Dir)\Carbon.dll" />
+		<Reference Include="$(Carbon3Dir)\Carbon.Common.dll" />
+		<Reference Include="$(Carbon3Dir)\Carbon.SDK.dll" />
+		<Reference Include="$(Carbon3Dir)\packages\Carbon.Oxide.dll" />
+	</ItemGroup>
+
 	<!-- make all references non-private, so they won't be copied to the output folder -->
 	<Target Name="ClearReferenceCopyLocalPaths" AfterTargets="ResolveAssemblyReferences">
 		<ItemGroup>
 			<ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" />
 		</ItemGroup>
 	</Target>
-	<ItemGroup>
+	<ItemGroup Condition="'$(Carbon3)' != 'true'">
 	  <PackageReference Include="Carbon.Community" Version="2.0.*" />
 	</ItemGroup>
 
