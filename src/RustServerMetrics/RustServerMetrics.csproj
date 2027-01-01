@@ -19,6 +19,12 @@
 
 		<LangVersion>preview</LangVersion>
 
+		<!-- The same source and the same reference DLLs give the same file, whatever the folder or the commit. -->
+		<Deterministic>true</Deterministic>
+		<PathMap>$(MSBuildProjectDirectory)=/src/RustServerMetrics</PathMap>
+		<IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+		<EnableSourceLink>false</EnableSourceLink>
+
 		<Nullable>disable</Nullable>
 	</PropertyGroup>
 
@@ -44,14 +50,32 @@
 		<ErrorReport>prompt</ErrorReport>
 	</PropertyGroup>
 
+	<!-- Carbon 3 build: dotnet build -c Linux -p:Carbon3=true -p:Carbon3Dir=<Carbon 3 folder>/carbon/managed
+	     Carbon moved the types this module uses, so one DLL cannot serve both 2.x and 3.x. -->
+	<PropertyGroup Condition="'$(Carbon3)' == 'true'">
+		<DefineConstants>$(DefineConstants);CARBON3</DefineConstants>
+	</PropertyGroup>
+	<ItemGroup Condition="'$(Carbon3)' == 'true'">
+		<Reference Include="$(Carbon3Dir)\Carbon.dll" />
+		<Reference Include="$(Carbon3Dir)\Carbon.Common.dll" />
+		<Reference Include="$(Carbon3Dir)\Carbon.SDK.dll" />
+		<Reference Include="$(Carbon3Dir)\packages\Carbon.Oxide.dll" />
+	</ItemGroup>
+
 	<!-- make all references non-private, so they won't be copied to the output folder -->
 	<Target Name="ClearReferenceCopyLocalPaths" AfterTargets="ResolveAssemblyReferences">
 		<ItemGroup>
 			<ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" />
 		</ItemGroup>
 	</Target>
-	<ItemGroup>
+	<!-- Carbon 2 build: the newest 2.0.x package, or with -p:Carbon2Dir=<Carbon 2 folder>/carbon/managed the DLLs of
+	     one exact Carbon release. The package can be older than the release a server runs. -->
+	<ItemGroup Condition="'$(Carbon3)' != 'true' And '$(Carbon2Dir)' == ''">
 	  <PackageReference Include="Carbon.Community" Version="2.0.*" />
+	</ItemGroup>
+	<ItemGroup Condition="'$(Carbon3)' != 'true' And '$(Carbon2Dir)' != ''">
+		<Reference Include="$(Carbon2Dir)\Carbon.Common.dll" />
+		<Reference Include="$(Carbon2Dir)\Carbon.SDK.dll" />
 	</ItemGroup>
 
 	<ItemGroup>

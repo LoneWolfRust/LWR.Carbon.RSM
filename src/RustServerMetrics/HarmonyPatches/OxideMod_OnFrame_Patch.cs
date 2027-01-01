@@ -23,6 +23,10 @@ public static class OxideMod_OnFrame_Patch
 	[HarmonyPrepare]
 	public static bool Prepare()
 	{
+#if CARBON3
+		// Carbon 3 has no CarbonProcessor.Update to patch; the loader subscribes OnLateUpdate to its scheduler instead.
+		return false;
+#else
 		var assemblies = AppDomain.CurrentDomain.GetAssemblies();
 		foreach (var assembly in assemblies)
 		{
@@ -42,6 +46,7 @@ public static class OxideMod_OnFrame_Patch
 		}
 
 		return true;
+#endif
 	}
 
 	[HarmonyTargetMethods]
@@ -72,6 +77,28 @@ public static class OxideMod_OnFrame_Patch
 
 		return [targetMethod];
 	}
+
+#if CARBON3
+	private static bool _failureLogged;
+
+	/// <summary>
+	/// Carbon runs every OnLateUpdate subscriber, Oxide's plugin timers included, inside one try block: a throw here
+	/// would skip the subscribers after this one. So nothing leaves this method, and only the first failure is logged.
+	/// </summary>
+	public static void OnLateUpdate()
+	{
+		try
+		{
+			Prefix();
+		}
+		catch (Exception ex)
+		{
+			if (_failureLogged) return;
+			_failureLogged = true;
+			UnityEngine.Debug.LogError($"[ServerMetrics]: Could not read plugin and module times (further failures are not logged): {ex}");
+		}
+	}
+#endif
 
 	[HarmonyPrefix]
 	public static void Prefix()
@@ -108,10 +135,18 @@ public static class OxideMod_OnFrame_Patch
 		{
 			var temp = Pool.Get<Dictionary<string, double>>();
 
+#if CARBON3
+			foreach (var module in Community.Runtime.Modules.All)
+			{
+				// A repeated name keeps its last value: Add would throw and lose every module's sample.
+				temp[module.Name] = module.TotalHookTime.TotalSeconds;
+			}
+#else
 			foreach (var module in Community.Runtime.ModuleProcessor.Modules)
 			{
 				temp.Add(module.Name, module.TotalHookTime.TotalSeconds);
 			}
+#endif
 
 			MetricsLogger.Instance.OnCarbonModuleMetrics(temp);
 

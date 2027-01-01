@@ -61,3 +61,6 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Line endings are part of the debug data inside the DLL, so builds on Windows and Linux must read the same bytes.
+*.cs text eol=lf

@@ -95,6 +95,22 @@ Every timing measurement (`invoke_execution`, `rpc_calls`, `work_queue`, `server
 ### rsm_uploader
 The uploader's own counters, every 10 seconds; see `servermetrics.status` below.
 
+# Building for Carbon 2 or Carbon 3
+Carbon 3 moved the types this module uses, so one DLL cannot serve both. Each Carbon version has its own build, from the same source. Both are called `Carbon.Linux.RSM.dll`.
+
+Put the publicized Rust DLLs in `deps/linux` first (`update-lin-dependencies.bat`), then run from the repository folder:
+
+```bash
+# Carbon 2
+dotnet build src/RustServerMetrics -c Linux -p:Carbon2Dir=<Carbon 2 folder>/carbon/managed
+# Carbon 3
+dotnet build src/RustServerMetrics -c Linux -p:Carbon3=true -p:Carbon3Dir=<Carbon 3 folder>/carbon/managed
+```
+
+Use full paths for the two folders. Without `Carbon2Dir` the Carbon 2 build uses the newest `2.0.x` package on NuGet, which can be older than the Carbon a server runs. The same source, SDK and reference DLLs always give the same file, so its SHA-256 can be compared. Delete `obj` when switching between the two.
+
+**Telling them apart.** When the module loads, its log line ends with `built for Carbon 2` or `built for Carbon 3`. On the other Carbon version it does not load: that line is missing, Carbon logs `Failed loading module` with the file's path, and no metrics are sent. The server itself keeps running.
+
 # Commands
 ### servermetrics.reloadcfg
 If you have made changes to the config file directly, you can run this console command and it will load the changes.
